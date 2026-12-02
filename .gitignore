@@ -1,0 +1,6 @@
+/.env
+/.env.*
+!/.env.example
+/.cache/
+/albums/
+__pycache__/
