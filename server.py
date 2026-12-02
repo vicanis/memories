@@ -43,6 +43,7 @@ def extension(path):
 
 
 def version(info):
+    # The timeline reads the hex byte size from the second field of this stored key.
     return '%x-%x-%x-%x' % (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
@@ -112,9 +113,9 @@ class Archive:
                     raise FileNotFoundError()
         except FileNotFoundError:
             self.scan_requested.set()
-            self.catalog.set_date(path, key, None, None, int(time.time()) + SCAN_INTERVAL)
+            self.catalog.retry_date(path, key, int(time.time()) + SCAN_INTERVAL)
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.catalog.set_date(path, key, '', None, int(time.time()) + 300)
+            self.catalog.retry_date(path, key, int(time.time()) + 300)
         else:
             self.catalog.set_date(path, key, value, source)
 
@@ -203,31 +204,28 @@ class Archive:
                     except (FileNotFoundError, UnicodeError):
                         continue
                     entries.append({'name': item.name, 'kind': 'video' if ext in VIDEOS else 'photo',
-                                    'size': info.st_size, 'version': version(info), 'convert': ext in CONVERT,
+                                    'version': version(info),
                                     '_preview_after': int(min(info.st_ctime, now)) + FILE_SETTLE_SECONDS + 1})
         finally:
             os.close(fd)
         return entries
 
-    def list(self, path):
-        entries = self.entries(path)
-        known = self.catalog.folder(path)
-        count = 0
-        for entry in entries:
-            if entry['kind'] == 'folder':
+    def list(self, kind, period):
+        items = []
+        months = {}
+        for path, key, date, ready in self.catalog.timeline(period):
+            name = path.rsplit('/', 1)[-1]
+            ext = extension(name)
+            media_kind = 'video' if ext in VIDEOS else 'photo'
+            if kind != 'all' and media_kind != kind:
                 continue
-            count += 1
-            entry.pop('_preview_after')
-            indexed_version, value, ready = known.get(self.child_path(path, entry['name']), (None, None, False))
-            if indexed_version != entry['version']:
-                self.scan_requested.set()
-                value = None
-                ready = False
-            entry['date'] = value
-            entry['preview_ready'] = ready
-        if len(known) != count:
-            self.scan_requested.set()
-        return sorted(entries, key=lambda entry: entry['name'])
+            if period == 'months':
+                months[date[:7] if date else 'undated'] = None
+            else:
+                items.append({'path': path, 'name': name, 'kind': media_kind, 'version': key,
+                              'date': date, 'preview_ready': bool(ready), 'convert': ext in CONVERT,
+                              'size': int(key.split('-')[1], 16)})
+        return {'months': list(months)} if period == 'months' else {'items': items}
 
     def preview(self, file, info, path, full, ext, background=False):
         fd = file.fileno()
@@ -399,11 +397,14 @@ class Handler(BaseHTTPRequestHandler):
         path = query.get('path', [''])[0]
         archive = self.server.archive
         if url.path == '/api/list':
-            try:
-                data = json.dumps(archive.list(path), ensure_ascii=False).encode()
-            except (OSError, ValueError):
-                self.response(404)
+            kind = query.get('kind', ['all'])[0]
+            period = query.get('period', ['all'])[0]
+            if kind not in ('all', 'photo', 'video') or (
+                    period not in ('all', 'months', 'undated') and
+                    not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', period)):
+                self.response(400)
                 return
+            data = json.dumps(archive.list(kind, period), ensure_ascii=False).encode()
             self.response(200, data, 'application/json; charset=utf-8')
             return
         ext = extension(path)

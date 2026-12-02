@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f1418">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Семейный архив</title>
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
 </head>
 <body>
   <main id="library" class="shell">
@@ -14,19 +14,25 @@
       <div class="brand" aria-hidden="true"><i class="icon icon-archive"></i></div>
       <h1>Семейный архив</h1>
     </header>
-    <nav id="crumbs" aria-label="Путь к папке"></nav>
+    <nav id="crumbs" aria-label="Навигация по месяцам" hidden></nav>
     <section aria-labelledby="folder-name">
       <header class="folder-head">
         <div><h2 id="folder-name">{{ROOT_LABEL}}</h2><p id="count" aria-live="polite"></p></div>
         <div class="tools">
-          <label class="sort"><span>Сортировка</span>
-            <select id="sort">
-              <option value="name">По имени</option>
-              <option value="date">По месяцу съёмки</option>
-              <option value="kind">По типу</option>
+          <label class="gallery-control"><span>Период</span>
+            <select id="period">
+              <option value="all">Лента</option>
+              <option value="months">По месяцам</option>
             </select>
           </label>
-          <div class="views" role="group" aria-label="Вид">
+          <label class="gallery-control"><span>Медиа</span>
+            <select id="kind">
+              <option value="all">Фото и видео</option>
+              <option value="photo">Только фото</option>
+              <option value="video">Только видео</option>
+            </select>
+          </label>
+          <div id="views" class="views" role="group" aria-label="Вид">
             <button type="button" data-view="grid" aria-label="Значки" title="Значки"><i class="icon icon-grid"></i></button>
             <button type="button" data-view="list" aria-label="Список" title="Список"><i class="icon icon-list"></i></button>
             <button type="button" data-view="table" aria-label="Таблица" title="Таблица"><i class="icon icon-table"></i></button>
@@ -34,6 +40,7 @@
         </div>
       </header>
       <div id="listing"></div>
+      <button id="more" type="button" hidden>Показать ещё</button>
     </section>
   </main>
   <section id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="Просмотр" tabindex="-1" hidden>
@@ -69,6 +76,6 @@
       </div>
     </div>
   </section>
-  <script src="/app.js?v=5" defer></script>
+  <script src="/app.js?v=6" defer></script>
 </body>
 </html>

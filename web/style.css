@@ -16,12 +16,12 @@ button:hover:not(:disabled){border-color:#96b6a7}
 #crumbs button{border:0;background:transparent;color:#b7efc5;padding:5px 8px}
 #crumbs button:first-child{padding-left:0}
 #crumbs span{padding:0 6px}
-.folder-head{display:flex;justify-content:space-between;align-items:flex-end;margin:16px 0 28px}
+.folder-head{display:flex;justify-content:space-between;align-items:flex-end;margin:28px 0}
 h2{margin:0;line-height:1.1;font-size:2.25rem;font-size:clamp(2rem,5vw,3.5rem);letter-spacing:-.045em;overflow-wrap:anywhere}
 #count{color:#a5b5b6;margin:8px 0 0;min-height:1.45em}
-.tools{display:flex;align-items:flex-end;margin-left:20px}
-.sort{display:flex;flex-direction:column;color:#a5b5b6;font-size:.875rem;margin-right:12px}
-.sort span{margin-bottom:4px}
+.tools{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px;margin-left:20px}
+.gallery-control{display:flex;flex-direction:column;color:#a5b5b6;font-size:.875rem}
+.gallery-control span{margin-bottom:4px}
 select{min-height:44px;padding:0 9px;color:#f0f4f2}
 .views{display:flex;border:1px solid #334247;border-radius:10px;padding:3px;background:#172024}
 .views button{width:41px;height:36px;border:0;background:transparent}
@@ -46,8 +46,10 @@ select{min-height:44px;padding:0 9px;color:#f0f4f2}
 .icon-close:after{transform:rotate(-45deg)}
 .icon-next:before,.icon-prev:before{content:"";position:absolute;left:2px;top:3px;width:10px;height:10px;border-top:2px solid;border-right:2px solid;transform:rotate(45deg)}
 .icon-prev:before{left:6px;transform:rotate(-135deg)}
-.group{margin:0 0 27px}
-.group h3{font-size:1rem;font-weight:600;color:#b7efc5;margin:0 0 11px}
+.month-list{display:flex;flex-direction:column;gap:8px;max-width:480px}
+.month-folder{display:flex;align-items:center;gap:16px;min-height:58px;padding:10px 16px;text-align:left}
+.month-folder .icon-folder{transform:scale(.7);flex:none}
+#more{display:block;min-height:44px;margin:24px auto 0;padding:0 16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:14px}
 .card{width:100%;text-align:left;min-width:0;padding:0;overflow:hidden;background:#172024;display:block}
 .thumb{display:flex;align-items:center;justify-content:center;position:relative;background:#223033;color:#a5b5b6;overflow:hidden}
@@ -61,7 +63,6 @@ select{min-height:44px;padding:0 9px;color:#f0f4f2}
 .list .card,.table .card{display:flex;align-items:center}
 .list .card{margin:0 0 7px;padding:6px;min-height:64px}
 .list .thumb,.table .thumb{width:66px;height:48px;border-radius:5px;flex:none}
-.list .thumb .icon-folder,.table .thumb .icon-folder{transform:scale(.65)}
 .list .thumb .badge,.table .thumb .badge{bottom:2px;right:3px;padding:0 3px}
 .list .caption,.table .caption{padding:4px 10px}
 .table-wrap{overflow-x:auto}
@@ -112,7 +113,7 @@ body.viewing{overflow:hidden}
   .masthead{min-height:66px}
   #crumbs{margin-top:17px}
   .folder-head{align-items:flex-start;flex-direction:column;margin-bottom:18px}
-  .tools{margin:14px 0 0;justify-content:space-between;width:100%}
+  .tools{margin:14px 0 0;width:100%}
   .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
   .grid .thumb{height:31vw}
   .table td,.table th{padding:4px;font-size:.8rem}

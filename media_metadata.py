@@ -1,12 +1,13 @@
 """Read capture and creation tags without decoding the media."""
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 import os
 import re
 import struct
 import subprocess
 
-DATE = re.compile(r'(?<!\d)(\d{4})[-:](\d{2})[-:](\d{2})(?=[^\d]|$)')
-QUICKTIME_EPOCH = date(1904, 1, 1)
+DATE = re.compile(r'(?<!\d)(\d{4})[-:](\d{2})[-:](\d{2})(?=[^\d]|$)'
+                  r'(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?')
+QUICKTIME_EPOCH = datetime(1904, 1, 1)
 DATE_TAGS = ('exif:DateTimeOriginal', 'DateTimeOriginal', 'date_time_original',
              'com.apple.quicktime.creationdate', 'photoshop:DateCreated', 'date_recorded',
              'recording_time', 'xmp:CreateDate', 'date_created', 'creation_time')
@@ -14,14 +15,24 @@ XMP_TAGS = ('exif:DateTimeOriginal', 'photoshop:DateCreated', 'xmp:CreateDate')
 MAX_METADATA = 1024 * 1024
 
 
-def capture_date(value):
+def capture_date(value, subseconds=''):
     match = DATE.search(value)
-    if match:
+    if not match:
+        return ''
+    year, month, day, hour, minute, second, fraction = match.groups()
+    try:
+        calendar_date = date(int(year), int(month), int(day))
+    except ValueError:
+        return ''
+    if hour is not None:
         try:
-            return date(*map(int, match.groups())).isoformat()
+            fraction = fraction or (subseconds if re.fullmatch(r'[0-9]+', subseconds) else '')
+            clock = time(int(hour), int(minute), int(second or '0'),
+                         int(fraction[:6].ljust(6, '0')))
+            return datetime.combine(calendar_date, clock).isoformat()
         except ValueError:
             pass
-    return ''
+    return calendar_date.isoformat()
 
 
 def xmp_dates(block):
@@ -49,6 +60,9 @@ def exif_date(blob):
             tag, kind, size, pointer = struct.unpack_from(order + 'HHII', blob, spot)
             if tag in (36867, 36868) and kind == 2 and 10 <= size <= 64:
                 yield tag, blob[pointer:pointer + size].decode('ascii', 'ignore').strip('\x00')
+            elif tag in (37521, 37522) and kind == 2 and 1 <= size <= 64:
+                start = spot + 8 if size <= 4 else pointer
+                yield tag, blob[start:start + size].decode('ascii', 'replace').strip('\x00')
             elif tag == 34665 and kind == 4 and size == 1:
                 yield tag, pointer
 
@@ -56,8 +70,9 @@ def exif_date(blob):
         first = dict(tags(struct.unpack_from(order + 'I', blob, 4)[0]))
         if 34665 in first:
             first.update(tags(first[34665]))
-        for tag, source in ((36867, 'EXIF DateTimeOriginal'), (36868, 'EXIF DateTimeDigitized')):
-            value = capture_date(first.get(tag, ''))
+        for tag, subsecond_tag, source in ((36867, 37521, 'EXIF DateTimeOriginal'),
+                                           (36868, 37522, 'EXIF DateTimeDigitized')):
+            value = capture_date(first.get(tag, ''), first.get(subsecond_tag, ''))
             if value:
                 return value, source
     except struct.error:

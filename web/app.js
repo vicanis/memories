@@ -14,13 +14,14 @@
       return window.localStorage.getItem(name);
     } catch (error) { return null; }
   }
-  function pathFor(name) { return folder ? folder + '/' + name : name; }
   function mediaUrl(route, item) {
-    return route + '?path=' + encodeURIComponent(pathFor(item.name)) + '&v=' + item.version + (route === '/thumb' ? '&preview=5' : '');
+    return route + '?path=' + encodeURIComponent(item.path) + '&v=' + item.version + (route === '/thumb' ? '&preview=5' : '');
   }
-  function readFolder() {
-    try { return decodeURIComponent(window.location.hash.slice(1)); }
-    catch (error) { return ''; }
+  function readPeriod() {
+    var hash = window.location.hash;
+    if (hash === '#months') return 'months';
+    var match = /^#month\/(undated|[0-9]{4}-(?:0[1-9]|1[0-2]))$/.exec(hash);
+    return match ? match[1] : 'all';
   }
 
   var library = byId('library');
@@ -31,16 +32,16 @@
   var playback = byId('playback');
   var fit = byId('fit');
   var volume = byId('volume');
-  var sort = byId('sort');
+  var periodControl = byId('period');
+  var kindControl = byId('kind');
+  var more = byId('more');
   var views = document.querySelectorAll('[data-view]');
-  var types = { folder: 'Папка', photo: 'Фото', video: 'Видео' };
+  var types = { photo: 'Фото', video: 'Видео' };
   var months = ['Январь','Февраль','Март','Апрель','Май','Июнь',
     'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
   var view = setting('archive-view') || 'grid';
-  sort.value = setting('archive-sort') || 'name';
-  if (!sort.value) sort.value = 'name';
-
-  var folder = readFolder(), loaded = null, request = null, items = [], ordered = [];
+  var batchSize = 120;
+  var period = readPeriod(), loaded = null, request = null, items = [], visible = batchSize;
   var thumbnailJobs = [], loadingThumbnail = false;
   var previousThumbs = Object.create(null), currentThumbs = Object.create(null);
   var viewerItems = [], active = -1, video = null, gesture = null, ignoreClick = 0;
@@ -58,62 +59,61 @@
       views[i].setAttribute('aria-pressed', String(views[i].getAttribute('data-view') === view));
     }
   }
-  function browse(path) {
-    if (path === folder) return;
-    window.location.hash = encodeURIComponent(path);
+  function browse(nextPeriod) {
+    if (nextPeriod === period) return;
+    window.location.hash = nextPeriod === 'all' ? '' :
+      nextPeriod === 'months' ? 'months' : 'month/' + nextPeriod;
   }
-  function folderChanged() {
+  function galleryChanged() {
     if (active !== -1) closeViewer();
-    folder = readFolder();
+    period = readPeriod();
     loaded = null;
     items = [];
-    ordered = [];
-    renderCrumbs();
-    notice('Загрузка папки…');
+    visible = batchSize;
+    renderNavigation();
+    notice('Загрузка…');
     window.scrollTo(0, 0);
     refresh();
   }
-  function renderCrumbs() {
-    var parts = folder ? folder.split('/') : [];
+  function monthLabel(month) {
+    if (month === 'undated') return 'Без даты съёмки';
+    return month.slice(0, 4) + ' ' + months[Number(month.slice(5)) - 1];
+  }
+  function renderNavigation() {
+    var inMonth = period !== 'all' && period !== 'months';
+    periodControl.value = period === 'all' ? 'all' : 'months';
+    byId('views').hidden = period === 'months';
     var crumbs = byId('crumbs');
+    crumbs.hidden = !inMonth;
     crumbs.textContent = '';
-    [rootLabel].concat(parts).forEach(function (part, index) {
-      var path = parts.slice(0, index).join('/');
-      if (index) crumbs.appendChild(element('span', '', '/'));
-      if (index === parts.length) {
-        var current = element('span', '', part);
-        current.setAttribute('aria-current', 'page');
-        crumbs.appendChild(current);
-      } else {
-        var button = element('button', '', part);
-        button.onclick = function () { browse(path); };
-        crumbs.appendChild(button);
-      }
-    });
-    byId('folder-name').textContent = parts.length ? parts[parts.length - 1] : rootLabel;
+    if (inMonth) {
+      var button = element('button', '', '← По месяцам');
+      button.onclick = function () { browse('months'); };
+      crumbs.appendChild(button);
+    }
+    byId('folder-name').textContent = inMonth ? monthLabel(period) :
+      period === 'months' ? 'По месяцам' : rootLabel;
   }
   function refresh() {
     if (request) request.abort();
-    var current = folder;
+    var current = period;
+    var kind = kindControl.value;
     var xhr = new XMLHttpRequest();
     request = xhr;
-    xhr.open('GET', '/api/list?path=' + encodeURIComponent(current));
+    xhr.open('GET', '/api/list?period=' + current + '&kind=' + kind);
     xhr.timeout = 9000;
     xhr.onload = function () {
       if (request !== xhr) return;
       request = null;
       if (xhr.status !== 200) {
-        if (xhr.status === 404 || loaded === null) {
-          items = [];
-          ordered = [];
-          loaded = null;
-          notice(xhr.status === 404 ? 'Папка недоступна.' : 'Не удалось загрузить папку.');
-        }
+        if (loaded === null) notice('Не удалось загрузить медиа.');
         return;
       }
-      if (current !== folder || loaded === xhr.responseText) return;
-      try { items = JSON.parse(xhr.responseText); }
-      catch (error) { return; }
+      if (current !== period || kind !== kindControl.value || loaded === xhr.responseText) return;
+      try {
+        var result = JSON.parse(xhr.responseText);
+        items = current === 'months' ? result.months : result.items;
+      } catch (error) { return; }
       loaded = xhr.responseText;
       if (active === -1) render();
     };
@@ -127,40 +127,17 @@
 
   function notice(value) {
     byId('count').textContent = '';
+    more.hidden = true;
     listing.textContent = '';
     listing.appendChild(element('p', 'empty', value));
     thumbnailJobs = [];
     currentThumbs = Object.create(null);
   }
-  function compareName(a, b) {
-    return a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }) ||
-      (a.name > b.name ? 1 : a.name < b.name ? -1 : 0);
-  }
-  function compare(a, b) {
-    if (a.kind === 'folder' || b.kind === 'folder') {
-      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-      return compareName(a, b);
-    }
-    if (sort.value === 'kind' && a.kind !== b.kind) return a.kind === 'photo' ? -1 : 1;
-    if (sort.value === 'date') {
-      var left = a.date ? a.date.slice(0, 7) : a.date === null ? '1' : '';
-      var right = b.date ? b.date.slice(0, 7) : b.date === null ? '1' : '';
-      if (left !== right) return left > right ? -1 : 1;
-    }
-    return compareName(a, b);
-  }
-  function groupName(item) {
-    if (item.kind === 'folder') return 'Папки';
-    if (sort.value === 'kind') return item.kind === 'photo' ? 'Фото' : 'Видео';
-    if (sort.value === 'date') {
-      if (item.date === null) return 'Определяем дату съёмки';
-      if (!item.date) return 'Без даты съёмки';
-      return months[Number(item.date.slice(5, 7)) - 1] + ' ' + item.date.slice(0, 4);
-    }
-    return '';
-  }
   function displayDate(item) {
-    return item.date ? item.date.split('-').reverse().join('.') : '—';
+    if (item.date === null) return 'Определяем дату съёмки';
+    if (!item.date) return 'Без даты съёмки';
+    var day = item.date.slice(0, 10).split('-').reverse().join('.');
+    return item.date.length > 10 ? day + ' ' + item.date.slice(11, 19) : day;
   }
   function displaySize(size) {
     if (size === undefined) return '—';
@@ -173,39 +150,33 @@
   }
   function card(item) {
     var button = element('button', 'card');
-    button.setAttribute('data-entry', item.name);
+    button.setAttribute('data-entry', item.path);
     button.title = item.name;
     var thumb = element('span', 'thumb');
     thumb.setAttribute('aria-hidden', 'true');
-    if (item.kind === 'folder') {
-      thumb.appendChild(element('i', 'icon icon-folder'));
-      button.onclick = function () { browse(pathFor(item.name)); };
-    } else {
-      var url = mediaUrl('/thumb', item);
-      var job = previousThumbs[url];
-      if (!job) {
-        var image = element('img');
-        image.alt = '';
-        image.hidden = true;
-        job = { node: image, url: url, attempts: 0, serial: 0, after: 0, state: 'queued' };
-      } else if (item.preview_ready && !job.ready && job.state !== 'done') {
-        job.attempts = 0;
-        job.after = 0;
-        if (job.state === 'failed') job.state = 'queued';
-      }
-      job.ready = item.preview_ready;
-      currentThumbs[url] = job;
-      if (job.state === 'queued') thumbnailJobs.push(job);
-      thumb.appendChild(job.node);
-      thumb.appendChild(element('span', 'badge', item.kind === 'video' ? '▶' : 'Фото'));
-      button.onclick = function () { openViewer(item, button); };
+    var url = mediaUrl('/thumb', item);
+    var job = previousThumbs[url];
+    if (!job) {
+      var image = element('img');
+      image.alt = '';
+      image.hidden = true;
+      job = { node: image, url: url, attempts: 0, serial: 0, after: 0, state: 'queued' };
+    } else if (item.preview_ready && !job.ready && job.state !== 'done') {
+      job.attempts = 0;
+      job.after = 0;
+      if (job.state === 'failed') job.state = 'queued';
     }
+    job.ready = item.preview_ready;
+    currentThumbs[url] = job;
+    if (job.state === 'queued') thumbnailJobs.push(job);
+    thumb.appendChild(job.node);
+    thumb.appendChild(element('span', 'badge', item.kind === 'video' ? '▶' : 'Фото'));
+    button.onclick = function () { openViewer(item, button); };
     button.appendChild(thumb);
     var caption = element('span', 'caption');
     caption.appendChild(element('span', 'filename', item.name));
     if (view !== 'table') {
-      var details = types[item.kind];
-      if (item.date) details += ' · ' + displayDate(item);
+      var details = types[item.kind] + ' · ' + displayDate(item);
       if (view === 'list' && item.size !== undefined) details += ' · ' + displaySize(item.size);
       caption.appendChild(element('span', 'detail', details));
     }
@@ -234,41 +205,51 @@
     previousThumbs = currentThumbs;
     currentThumbs = Object.create(null);
     if (!items.length) {
-      notice('В этой папке пока нет фото и видео.');
+      notice(period === 'months' ? 'Нет месяцев с выбранным типом медиа.' : 'Нет файлов для выбранного фильтра.');
       return;
     }
-    ordered = items.slice().sort(compare);
-    var count = { folder: 0, photo: 0, video: 0 };
-    ordered.forEach(function (item) { count[item.kind]++; });
-    byId('count').textContent = count.folder + ' папок · ' + count.photo + ' фото · ' + count.video + ' видео';
     var result = document.createDocumentFragment();
-    var group = null, container;
-    ordered.forEach(function (item) {
-      var name = groupName(item);
-      if (name !== group) {
-        group = name;
-        var section = element('section', 'group');
-        if (group) section.appendChild(element('h3', '', group));
-        if (view === 'table') {
-          container = table(section);
-        } else {
-          container = element('div', view);
-          section.appendChild(container);
-        }
-        result.appendChild(section);
-      }
-      var entry = card(item);
-      if (item.name === focused) replacement = entry;
+    more.hidden = period === 'months' || items.length <= visible;
+    if (period === 'months') {
+      byId('count').textContent = '';
+      var folders = element('div', 'month-list');
+      items.forEach(function (month) {
+        var button = element('button', 'month-folder');
+        button.setAttribute('data-entry', month);
+        var icon = element('i', 'icon icon-folder');
+        icon.setAttribute('aria-hidden', 'true');
+        button.appendChild(icon);
+        button.appendChild(element('span', '', monthLabel(month)));
+        button.onclick = function () { browse(month); };
+        folders.appendChild(button);
+        if (month === focused) replacement = button;
+      });
+      result.appendChild(folders);
+    } else {
+      var count = { photo: 0, video: 0 };
+      items.forEach(function (item) { count[item.kind]++; });
+      byId('count').textContent = count.photo + ' фото · ' + count.video + ' видео';
+      var container;
       if (view === 'table') {
-        var row = container.insertRow();
-        row.insertCell().appendChild(entry);
-        [types[item.kind], displayDate(item), displaySize(item.size)].forEach(function (value) {
-          row.insertCell().textContent = value;
-        });
+        container = table(result);
       } else {
-        container.appendChild(entry);
+        container = element('div', view);
+        result.appendChild(container);
       }
-    });
+      items.slice(0, visible).forEach(function (item) {
+        var entry = card(item);
+        if (item.path === focused) replacement = entry;
+        if (view === 'table') {
+          var row = container.insertRow();
+          row.insertCell().appendChild(entry);
+          [types[item.kind], displayDate(item), displaySize(item.size)].forEach(function (value) {
+            row.insertCell().textContent = value;
+          });
+        } else {
+          container.appendChild(entry);
+        }
+      });
+    }
     listing.textContent = '';
     listing.appendChild(result);
     if (replacement) replacement.focus();
@@ -319,7 +300,7 @@
   function openViewer(item, source) {
     if (active !== -1) return;
     focusAfterDismiss = source;
-    viewerItems = ordered.filter(function (entry) { return entry.kind !== 'folder'; });
+    viewerItems = items;
     active = viewerItems.indexOf(item);
     if (active < 0) return;
     dismissed = false;
@@ -543,7 +524,7 @@
     var from = document.activeElement;
     if (!root.contains(from)) {
       event.preventDefault();
-      var first = root.querySelector(root === library ? '.card' : '#close');
+      var first = root === library ? listing.querySelector('[data-entry]') || periodControl : byId('close');
       if (first) first.focus();
       return;
     }
@@ -612,9 +593,9 @@
         }
       }
       if (playback.contains(target)) showControls();
-    } else if (back && folder) {
+    } else if (back && period !== 'all') {
       event.preventDefault();
-      browse(folder.split('/').slice(0, -1).join('/'));
+      browse(period === 'months' ? 'all' : 'months');
     } else if (key && key.indexOf('Arrow') === 0 && target.tagName !== 'SELECT') {
       arrowFocus(event, key, library);
     }
@@ -707,7 +688,15 @@
   byId('seek').oninput = byId('seek').onchange = function () {
     if (video && isFinite(video.duration)) video.currentTime = Number(this.value) * video.duration / 1000;
   };
-  sort.onchange = function () { setting('archive-sort', sort.value); if (loaded !== null) render(); };
+  periodControl.onchange = function () { browse(periodControl.value); };
+  kindControl.onchange = galleryChanged;
+  more.onclick = function () {
+    var firstNew = visible;
+    visible += batchSize;
+    render();
+    var entries = listing.querySelectorAll('[data-entry]');
+    if (entries[firstNew]) entries[firstNew].focus();
+  };
   for (var i = 0; i < views.length; i++) {
     views[i].onclick = function () {
       view = this.getAttribute('data-view');
@@ -716,12 +705,12 @@
       if (loaded !== null) render();
     };
   }
-  window.addEventListener('hashchange', folderChanged);
+  window.addEventListener('hashchange', galleryChanged);
   window.addEventListener('scroll', loadThumbnail);
   window.addEventListener('resize', loadThumbnail);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { refresh(); loadThumbnail(); } });
   window.setInterval(function () { if (!document.hidden && !request) refresh(); }, 6000);
   window.setInterval(loadThumbnail, 750);
   activateViewButtons();
-  folderChanged();
+  galleryChanged();
 }());

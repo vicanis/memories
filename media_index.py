@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS media (
     preview_after INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS media_folder ON media (folder);
-CREATE INDEX IF NOT EXISTS media_pending ON media (retry_at) WHERE shot_at IS NULL OR retry_at > 0;
 CREATE TABLE IF NOT EXISTS preview (
     path TEXT NOT NULL REFERENCES media(path) ON DELETE CASCADE,
     width INTEGER NOT NULL,
@@ -38,24 +37,41 @@ class MediaIndex:
         self.db.execute('PRAGMA foreign_keys = ON')
         self.db.executescript(SCHEMA)
         with self.db:
-            if not any(row[1] == 'preview_after' for row in self.db.execute('PRAGMA table_info(media)')):
+            columns = {row[1] for row in self.db.execute('PRAGMA table_info(media)')}
+            if 'preview_after' not in columns:
                 self.db.execute('ALTER TABLE media ADD COLUMN preview_after INTEGER NOT NULL DEFAULT 0')
+            if 'date_indexed' not in columns:
+                self.db.execute('ALTER TABLE media ADD COLUMN date_indexed INTEGER NOT NULL DEFAULT 0')
             if not any(row[1] == 'failures' for row in self.db.execute('PRAGMA table_info(preview)')):
                 self.db.execute('ALTER TABLE preview ADD COLUMN failures INTEGER NOT NULL DEFAULT 0')
             self.db.execute('CREATE INDEX IF NOT EXISTS media_preview_after ON media (preview_after)')
+            self.db.execute('CREATE INDEX IF NOT EXISTS media_date_order ON media (shot_at DESC, path)')
+            self.db.execute('CREATE INDEX IF NOT EXISTS media_date_pending ON media (shot_at IS NOT NULL, retry_at) '
+                            'WHERE date_indexed = 0 OR retry_at > 0')
+            self.db.execute('DROP INDEX IF EXISTS media_pending')
 
     def folder(self, folder):
         with self.lock:
-            return {path: (version, date, bool(ready)) for path, version, date, ready in self.db.execute(
+            return dict(self.db.execute('SELECT path, version FROM media WHERE folder = ?', (folder,)))
+
+    def timeline(self, period):
+        where, params = '', (THUMBNAIL_WIDTH,)
+        if period == 'undated':
+            where = "WHERE shot_at IS NULL OR shot_at = '' "
+        elif period not in ('all', 'months'):
+            where = 'WHERE shot_at >= ? AND shot_at < ? '
+            params += (period + '-01', period + '-32')
+        with self.lock:
+            return self.db.execute(
                 'SELECT media.path, version, shot_at, jpeg IS NOT NULL FROM media '
-                'LEFT JOIN preview ON preview.path = media.path AND width = ? WHERE folder = ?',
-                (THUMBNAIL_WIDTH, folder))}
+                'LEFT JOIN preview ON preview.path = media.path AND width = ? '
+                + where + 'ORDER BY shot_at DESC, media.path', params).fetchall()
 
     def sync_folder(self, folder, before, after):
         removed = [(path,) for path, record in before.items()
-                   if path not in after or after[path][0] != record[0]]
+                   if path not in after or after[path][0] != record]
         changed = [(path, folder, version, preview_after) for path, (version, preview_after) in after.items()
-                   if path not in before or before[path][0] != version]
+                   if before.get(path) != version]
         if not removed and not changed:
             return False
         with self.lock, self.db:
@@ -73,8 +89,8 @@ class MediaIndex:
         now = int(time.time())
         with self.lock:
             return self.db.execute(
-                'SELECT path, version FROM media WHERE (shot_at IS NULL OR retry_at > 0) '
-                'AND retry_at <= ? AND preview_after <= ? ORDER BY retry_at, rowid LIMIT 1',
+                'SELECT path, version FROM media WHERE (date_indexed = 0 OR retry_at > 0) '
+                'AND retry_at <= ? AND preview_after <= ? ORDER BY shot_at IS NOT NULL, retry_at, rowid LIMIT 1',
                 (now, now)).fetchone()
 
     def pending_preview(self):
@@ -88,11 +104,16 @@ class MediaIndex:
                 'ORDER BY preview_after DESC, media.rowid DESC LIMIT 1',
                 (THUMBNAIL_WIDTH, now, now - PREVIEW_RETRY_SECONDS)).fetchone()
 
-    def set_date(self, path, version, date, source, retry_at=0):
+    def retry_date(self, path, version, retry_at):
+        with self.lock, self.db:
+            self.db.execute('UPDATE media SET retry_at = ? WHERE path = ? AND version = ?',
+                            (retry_at, path, version))
+
+    def set_date(self, path, version, date, source):
         with self.lock, self.db:
             self.db.execute(
-                'UPDATE media SET shot_at = ?, date_source = ?, retry_at = ? WHERE path = ? AND version = ?',
-                (date, source, retry_at, path, version))
+                'UPDATE media SET shot_at = ?, date_source = ?, retry_at = 0, date_indexed = 1 '
+                'WHERE path = ? AND version = ?', (date, source, path, version))
 
     def preview(self, path, version, width):
         with self.lock:
