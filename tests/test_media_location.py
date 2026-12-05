@@ -1,13 +1,16 @@
 from io import BytesIO
+import json
 from pathlib import Path
 import sqlite3
 import struct
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 from media_index import MediaIndex
 from media_location import media_gps
 from media_metadata import media_date
+from places import Places, build_catalog
 from server import Archive
 
 
@@ -50,6 +53,41 @@ class MediaLocationTest(unittest.TestCase):
             with self.subTest(kind=value[4:8]):
                 movie = box(b'moov', box(b'udta', value))
                 self.assertEqual(media_gps(BytesIO(movie), len(movie), 'mp4', ()), (53, 50))
+
+    def test_moscow_groups_and_moscow_oblast_prefix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            cities = directory / 'cities500.zip'
+            with ZipFile(cities, 'w') as archive:
+                archive.writestr('cities500.txt', '\n'.join((
+                    '524901\tMoscow\t\t\t55.75204\t37.61781\tP\tPPLC\tRU\t\t48',
+                    '487150\tStrogino\t\t\t55.81838\t37.41224\tP\tPPLX\tRU\t\t48',
+                    '569273\tCheremushki\t\t\t55.66473\t37.56135\tP\tPPLA3\tRU\t\t48',
+                    '542374\tKrasnogorsk\t\t\t55.81904\t37.32984\tP\tPPLA2\tRU\t\t47',
+                    '499099\tSamara\t\t\t53.2\t50.1\tP\tPPLA\tRU\t\t65',
+                    '1\tOther\t\t\t48.9\t2.35\tP\tPPL\tFR\t\t47',
+                )))
+            alternates = directory / 'RU.zip'
+            with ZipFile(alternates, 'w') as archive:
+                archive.writestr('RU.txt', '1\t542374\tru\tКрасногорск\t1\t\t\t\n'
+                                 '2\t499099\tru\tСамара\t1\t\t\t\n')
+            territories = directory / 'territories.json'
+            territories.write_text(json.dumps({'main': {'ru': {'localeDisplayNames': {
+                'territories': {'RU': 'Россия', 'FR': 'Франция'}}}}}), encoding='utf-8')
+            filename = directory / 'places.sqlite3'
+            build_catalog(filename, cities, territories, alternates)
+            places = Places(filename)
+            try:
+                moscow = (524901, 'RU', 'Россия', 'Москва')
+                self.assertEqual(places.nearby(55.75204, 37.61781), moscow)
+                self.assertEqual(places.nearby(55.81838, 37.41224), moscow)
+                self.assertEqual(places.nearby(55.66473, 37.56135), moscow)
+                self.assertEqual(places.nearby(55.81904, 37.32984),
+                                 (542374, 'RU', 'Россия', 'Подмосковье - Красногорск'))
+                self.assertEqual(places.nearby(53.2, 50.1), (499099, 'RU', 'Россия', 'Самара'))
+                self.assertEqual(places.nearby(48.9, 2.35), (1, 'FR', 'Франция', 'Other'))
+            finally:
+                places.db.close()
 
     def test_existing_index_backfill_and_group_routes(self):
         with tempfile.TemporaryDirectory() as temporary:

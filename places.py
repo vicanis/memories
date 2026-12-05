@@ -8,6 +8,7 @@ import sqlite3
 CATALOG_NAME = 'places.sqlite3'
 RADIUS_KM = 20
 EARTH_KM = 6371.0
+MOSCOW_PLACE_ID = 524901
 FRENCH_BOROUGH = re.compile(r'^(?:Paris|Lyon|Marseille) [0-9]{1,2}\b')
 SCHEMA = """
 CREATE TABLE catalog (revision TEXT NOT NULL);
@@ -17,7 +18,8 @@ CREATE TABLE place (
     country TEXT NOT NULL,
     name TEXT NOT NULL,
     latitude REAL NOT NULL,
-    longitude REAL NOT NULL
+    longitude REAL NOT NULL,
+    group_id INTEGER
 );
 CREATE INDEX place_latitude ON place (latitude);
 """
@@ -28,7 +30,10 @@ class Places:
         self.db = sqlite3.connect(filename.resolve().as_uri() + '?mode=ro', uri=True, check_same_thread=False)
         try:
             self.revision, = self.db.execute('SELECT revision FROM catalog').fetchone()
-            self.db.execute('SELECT id, country_code, country, name, latitude, longitude FROM place LIMIT 0')
+            columns = {column[1] for column in self.db.execute('PRAGMA table_info(place)')}
+            group_id = 'COALESCE(group_id, id)' if 'group_id' in columns else 'id'
+            self._select_place = f'SELECT {group_id}, country_code, country, name, latitude, longitude FROM place'
+            self.db.execute(self._select_place + ' LIMIT 0')
         except (sqlite3.Error, TypeError):
             self.db.close()
             raise
@@ -42,8 +47,7 @@ class Places:
               else math.degrees(math.asin(math.sin(radius) / cos_lat)))
         closest, best = None, math.sin(radius / 2) ** 2
         candidates = self.db.execute(
-            'SELECT id, country_code, country, name, latitude, longitude FROM place '
-            'WHERE latitude BETWEEN ? AND ?',
+            self._select_place + ' WHERE latitude BETWEEN ? AND ?',
             (latitude - dy, latitude + dy))
         for place_id, code, country, name, lat, lon in candidates:
             delta_longitude = (lon - longitude + 180) % 360 - 180
@@ -83,13 +87,23 @@ def geonames_rows(cities, names, russian):
     with geonames_text(cities, 'cities500.txt') as contents:
         for line in contents:
             fields = line.rstrip('\n').split('\t')
-            place_id, name, _, _, lat, lon, feature, subtype, code = fields[:9]
-            if feature != 'P' or subtype in ('PPLX', 'PPLH', 'PPLQ', 'PPLW', 'PPLCH', 'PPLS') or not code:
+            place_id, name, _, _, lat, lon, feature, subtype, code, _, region = fields[:11]
+            moscow = (code, region) == ('RU', '48')
+            if feature != 'P' or subtype in ('PPLH', 'PPLQ', 'PPLW', 'PPLCH', 'PPLS') or not code:
+                continue
+            # Moscow neighborhoods provide lookup points for the shared city group.
+            if subtype == 'PPLX' and not moscow:
                 continue
             # GeoNames lists some municipal arrondissements as separate populated places.
             if code == 'FR' and FRENCH_BOROUGH.match(name):
                 continue
-            yield int(place_id), code, names.get(code, code), russian.get(place_id, name), float(lat), float(lon)
+            name = russian.get(place_id, name)
+            if moscow:
+                name = 'Москва'
+            elif (code, region) == ('RU', '47'):
+                name = f'Подмосковье - {name}'
+            yield (int(place_id), code, names.get(code, code), name, float(lat), float(lon),
+                   MOSCOW_PLACE_ID if moscow else None)
 
 
 def build_catalog(output, cities, territories, alternates):
@@ -109,7 +123,7 @@ def build_catalog(output, cities, territories, alternates):
         with closing(sqlite3.connect(temporary)) as db, db:
             db.executescript(SCHEMA)
             db.execute('INSERT INTO catalog VALUES (?)', (uuid.uuid4().hex,))
-            count = db.executemany('INSERT INTO place VALUES (?, ?, ?, ?, ?, ?)',
+            count = db.executemany('INSERT INTO place VALUES (?, ?, ?, ?, ?, ?, ?)',
                                    geonames_rows(cities, names, russian)).rowcount
             if not count:
                 raise ValueError('no populated places in GeoNames archive')
