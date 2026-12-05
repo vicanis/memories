@@ -39,7 +39,6 @@
   var kindControl = byId('kind');
   var more = byId('more');
   var views = document.querySelectorAll('[data-view]');
-  var types = { photo: 'Фото', video: 'Видео' };
   var filters = { months: 'По месяцам', locations: 'По локации' };
   var months = ['Январь','Февраль','Март','Апрель','Май','Июнь',
     'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
@@ -158,21 +157,11 @@
     if (item.date === null) return 'Определяем дату съёмки';
     if (!item.date) return 'Без даты съёмки';
     var day = item.date.slice(0, 10).split('-').reverse().join('.');
-    return item.date.length > 10 ? day + ' ' + item.date.slice(11, 19) : day;
-  }
-  function displaySize(size) {
-    if (size === undefined) return '—';
-    if (size < 1024) return size + ' Б';
-    var units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
-    var unit = 0;
-    size /= 1024;
-    while (size >= 1024 && unit < units.length - 1) { unit++; size /= 1024; }
-    return (size >= 10 ? size.toFixed(0) : size.toFixed(1)).replace('.', ',') + ' ' + units[unit];
+    return item.date.length > 10 ? day + ' ' + item.date.slice(11, 16) : day;
   }
   function card(item) {
     var button = element('button', 'card');
     button.setAttribute('data-entry', item.path);
-    button.title = item.name;
     var thumb = element('span', 'thumb');
     thumb.setAttribute('aria-hidden', 'true');
     var url = mediaUrl('/thumb', item);
@@ -191,28 +180,18 @@
     currentThumbs[url] = job;
     if (job.state === 'queued') thumbnailJobs.push(job);
     thumb.appendChild(job.node);
-    thumb.appendChild(element('span', 'badge', item.kind === 'video' ? '▶' : 'Фото'));
     button.onclick = function () { openViewer(item, button); };
     button.appendChild(thumb);
-    var caption = element('span', 'caption');
-    caption.appendChild(element('span', 'filename', item.name));
-    if (view !== 'table') {
-      var details = types[item.kind] + ' · ' + displayDate(item);
-      if (view === 'list' && item.size !== undefined) details += ' · ' + displaySize(item.size);
-      caption.appendChild(element('span', 'detail', details));
-    }
-    button.appendChild(caption);
+    button.appendChild(element('span', 'caption', displayDate(item)));
     return button;
   }
   function table(parent) {
     var wrapper = element('div', 'table-wrap');
     var tableNode = element('table', 'table');
     var head = tableNode.createTHead().insertRow();
-    ['Имя', 'Тип', 'Дата съёмки', 'Размер'].forEach(function (label) {
-      var cell = element('th', '', label);
-      cell.scope = 'col';
-      head.appendChild(cell);
-    });
+    var heading = element('th', '', 'Дата съёмки');
+    heading.scope = 'col';
+    head.appendChild(heading);
     var body = element('tbody');
     tableNode.appendChild(body);
     wrapper.appendChild(tableNode);
@@ -264,11 +243,7 @@
         var entry = card(item);
         if (item.path === focused) replacement = entry;
         if (view === 'table') {
-          var row = container.insertRow();
-          row.insertCell().appendChild(entry);
-          [types[item.kind], displayDate(item), displaySize(item.size)].forEach(function (value) {
-            row.insertCell().textContent = value;
-          });
+          container.insertRow().insertCell().appendChild(entry);
         } else {
           container.appendChild(entry);
         }
@@ -380,7 +355,10 @@
     stopVideo();
     stage.textContent = '';
     var item = viewerItems[active];
-    byId('media-title').textContent = item.name;
+    var location = byId('media-location');
+    location.textContent = item.location_label || '';
+    location.hidden = !item.location_label;
+    byId('media-date').textContent = displayDate(item);
     setPosition();
     playback.hidden = item.kind !== 'video';
     byId('photo-fullscreen').hidden = item.kind === 'video';

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f1418">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Семейный архив</title>
-  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=4">
 </head>
 <body>
   <main id="library" class="shell">
@@ -46,7 +46,10 @@
   </main>
   <section id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="Просмотр" tabindex="-1" hidden>
     <header class="viewer-bar">
-      <div class="viewer-label"><strong id="media-title"></strong><span id="position"></span></div>
+      <div class="viewer-label">
+        <strong id="media-location" hidden></strong>
+        <div class="viewer-meta"><span id="media-date"></span><span id="position"></span></div>
+      </div>
       <button id="photo-fullscreen" aria-label="Полный экран" title="Полный экран"><i class="icon icon-expand"></i></button>
       <button id="close" aria-label="Закрыть просмотр" title="Закрыть просмотр"><i class="icon icon-close"></i></button>
     </header>
@@ -77,6 +80,6 @@
       </div>
     </div>
   </section>
-  <script src="/app.js?v=7" defer></script>
+  <script src="/app.js?v=8" defer></script>
 </body>
 </html>

@@ -49,8 +49,12 @@ def media_kind(path):
     return 'video' if extension(path) in VIDEOS else 'photo'
 
 
+def location_label(country_code, country, locality):
+    return locality if country_code == 'RU' else f'{country} - {locality}'
+
+
 def location_entry(place_id, country_code, country, locality):
-    return {'id': place_id, 'label': locality if country_code == 'RU' else f'{country} - {locality}'}
+    return {'id': place_id, 'label': location_label(country_code, country, locality)}
 
 
 def version(info):
@@ -263,7 +267,7 @@ class Archive:
                     'location_configured': self.places is not None}
         items = []
         months = {}
-        for path, key, date, ready in self.catalog.timeline(period, place_id):
+        for path, key, date, ready, location_id, code, country, locality in self.catalog.timeline(period, place_id):
             name = path.rsplit('/', 1)[-1]
             ext = extension(name)
             category = media_kind(name)
@@ -272,8 +276,9 @@ class Archive:
             if period == 'months':
                 months[date[:7] if date else 'undated'] = None
             else:
+                label = location_label(code, country, locality) if location_id is not None else None
                 items.append({'path': path, 'name': name, 'kind': category, 'version': key,
-                              'date': date, 'preview_ready': bool(ready), 'convert': ext in CONVERT,
+                              'date': date, 'location_label': label, 'preview_ready': bool(ready), 'convert': ext in CONVERT,
                               'size': int(key.split('-')[1], 16)})
         if period == 'months':
             return {'months': list(months)}

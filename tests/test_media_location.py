@@ -115,7 +115,11 @@ class MediaLocationTest(unittest.TestCase):
             self.assertEqual(archive.list('all', 'locations')['locations'],
                              [{'id': 1, 'label': 'Самара'}, {'id': 2, 'label': 'Франция - Paris'}])
             self.assertEqual(archive.list('video', 'locations')['locations'], [{'id': 2, 'label': 'Франция - Paris'}])
-            self.assertEqual([item['path'] for item in archive.list('all', 'all', 1)['items']], ['one.jpg'])
+            items = archive.list('all', 'all')['items']
+            self.assertEqual({item['path']: item['location_label'] for item in items},
+                             {'one.jpg': 'Самара', 'two.mp4': 'Франция - Paris', 'unknown.jpg': None})
+            self.assertEqual([(item['path'], item['location_label'])
+                              for item in archive.list('all', 'all', 1)['items']], [('one.jpg', 'Самара')])
             self.assertEqual(archive.list('video', 'all', 1), {'items': [], 'location': {'id': 1, 'label': 'Самара'}})
             catalog.sync_folder('', {'one.jpg': '1-1-1-1'}, {'one.jpg': ('4-1-1-1', 0)})
             self.assertEqual(catalog.pending_location('revision'), ('one.jpg', '4-1-1-1'))

@@ -83,7 +83,8 @@ class MediaIndex:
             params += (period + '-01', period + '-32')
         with self.lock:
             return self.db.execute(
-                'SELECT media.path, version, shot_at, jpeg IS NOT NULL FROM media '
+                'SELECT media.path, version, shot_at, jpeg IS NOT NULL, place_id, country_code, country, locality '
+                'FROM media '
                 'LEFT JOIN preview ON preview.path = media.path AND width = ? '
                 + where + 'ORDER BY shot_at DESC, media.path', params).fetchall()
 
