@@ -14,15 +14,16 @@
       <div class="brand" aria-hidden="true"><i class="icon icon-archive"></i></div>
       <h1>Семейный архив</h1>
     </header>
-    <nav id="crumbs" aria-label="Навигация по месяцам" hidden></nav>
+    <nav id="crumbs" aria-label="Навигация по группам" hidden></nav>
     <section aria-labelledby="folder-name">
       <header class="folder-head">
         <div><h2 id="folder-name">{{ROOT_LABEL}}</h2><p id="count" aria-live="polite"></p></div>
         <div class="tools">
-          <label class="gallery-control"><span>Период</span>
-            <select id="period">
+          <label class="gallery-control"><span>Фильтр</span>
+            <select id="filter">
               <option value="all">Лента</option>
               <option value="months">По месяцам</option>
+              <option value="locations">По локации</option>
             </select>
           </label>
           <label class="gallery-control"><span>Медиа</span>
@@ -76,6 +77,6 @@
       </div>
     </div>
   </section>
-  <script src="/app.js?v=6" defer></script>
+  <script src="/app.js?v=7" defer></script>
 </body>
 </html>

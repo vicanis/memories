@@ -14,7 +14,15 @@ CREATE TABLE IF NOT EXISTS media (
     shot_at TEXT,
     date_source TEXT,
     retry_at INTEGER NOT NULL DEFAULT 0,
-    preview_after INTEGER NOT NULL DEFAULT 0
+    preview_after INTEGER NOT NULL DEFAULT 0,
+    latitude REAL,
+    longitude REAL,
+    place_id INTEGER,
+    country_code TEXT,
+    country TEXT,
+    locality TEXT,
+    location_revision TEXT,
+    location_retry_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS media_folder ON media (folder);
 CREATE TABLE IF NOT EXISTS preview (
@@ -42,6 +50,13 @@ class MediaIndex:
                 self.db.execute('ALTER TABLE media ADD COLUMN preview_after INTEGER NOT NULL DEFAULT 0')
             if 'date_indexed' not in columns:
                 self.db.execute('ALTER TABLE media ADD COLUMN date_indexed INTEGER NOT NULL DEFAULT 0')
+            for name, definition in (
+                    ('latitude', 'REAL'), ('longitude', 'REAL'),
+                    ('place_id', 'INTEGER'), ('country_code', 'TEXT'),
+                    ('country', 'TEXT'), ('locality', 'TEXT'),
+                    ('location_revision', 'TEXT'), ('location_retry_at', 'INTEGER NOT NULL DEFAULT 0')):
+                if name not in columns:
+                    self.db.execute(f'ALTER TABLE media ADD COLUMN {name} {definition}')
             if not any(row[1] == 'failures' for row in self.db.execute('PRAGMA table_info(preview)')):
                 self.db.execute('ALTER TABLE preview ADD COLUMN failures INTEGER NOT NULL DEFAULT 0')
             self.db.execute('CREATE INDEX IF NOT EXISTS media_preview_after ON media (preview_after)')
@@ -49,14 +64,19 @@ class MediaIndex:
             self.db.execute('CREATE INDEX IF NOT EXISTS media_date_pending ON media (shot_at IS NOT NULL, retry_at) '
                             'WHERE date_indexed = 0 OR retry_at > 0')
             self.db.execute('DROP INDEX IF EXISTS media_pending')
+            self.db.execute('CREATE INDEX IF NOT EXISTS media_place ON media (place_id, shot_at DESC) '
+                            'WHERE place_id IS NOT NULL')
 
     def folder(self, folder):
         with self.lock:
             return dict(self.db.execute('SELECT path, version FROM media WHERE folder = ?', (folder,)))
 
-    def timeline(self, period):
+    def timeline(self, period, place_id=None):
         where, params = '', (THUMBNAIL_WIDTH,)
-        if period == 'undated':
+        if place_id is not None:
+            where = 'WHERE place_id = ? '
+            params += (place_id,)
+        elif period == 'undated':
             where = "WHERE shot_at IS NULL OR shot_at = '' "
         elif period not in ('all', 'months'):
             where = 'WHERE shot_at >= ? AND shot_at < ? '
@@ -66,6 +86,18 @@ class MediaIndex:
                 'SELECT media.path, version, shot_at, jpeg IS NOT NULL FROM media '
                 'LEFT JOIN preview ON preview.path = media.path AND width = ? '
                 + where + 'ORDER BY shot_at DESC, media.path', params).fetchall()
+
+    def locations(self):
+        with self.lock:
+            return self.db.execute(
+                'SELECT place_id, country_code, country, locality, path FROM media '
+                'WHERE place_id IS NOT NULL').fetchall()
+
+    def location(self, place_id):
+        with self.lock:
+            return self.db.execute(
+                'SELECT place_id, country_code, country, locality FROM media WHERE place_id = ? LIMIT 1',
+                (place_id,)).fetchone()
 
     def sync_folder(self, folder, before, after):
         removed = [(path,) for path, record in before.items()
@@ -103,6 +135,26 @@ class MediaIndex:
                 'OR (jpeg IS NULL AND failures < 3 AND stored_at <= ?)) '
                 'ORDER BY preview_after DESC, media.rowid DESC LIMIT 1',
                 (THUMBNAIL_WIDTH, now, now - PREVIEW_RETRY_SECONDS)).fetchone()
+
+    def pending_location(self, revision):
+        now = int(time.time())
+        with self.lock:
+            return self.db.execute(
+                'SELECT path, version FROM media WHERE location_revision IS NOT ? '
+                'AND location_retry_at <= ? AND preview_after <= ? ORDER BY rowid LIMIT 1',
+                (revision, now, now)).fetchone()
+
+    def retry_location(self, path, version, retry_at):
+        with self.lock, self.db:
+            self.db.execute('UPDATE media SET location_retry_at = ? WHERE path = ? AND version = ?',
+                            (retry_at, path, version))
+
+    def set_location(self, path, version, coordinates, place, revision):
+        with self.lock, self.db:
+            self.db.execute(
+                'UPDATE media SET latitude = ?, longitude = ?, place_id = ?, country_code = ?, '
+                'country = ?, locality = ?, location_revision = ?, location_retry_at = 0 '
+                'WHERE path = ? AND version = ?', (*coordinates, *place, revision, path, version))
 
     def retry_date(self, path, version, retry_at):
         with self.lock, self.db:

@@ -13,6 +13,7 @@ DATE_TAGS = ('exif:DateTimeOriginal', 'DateTimeOriginal', 'date_time_original',
              'recording_time', 'xmp:CreateDate', 'date_created', 'creation_time')
 XMP_TAGS = ('exif:DateTimeOriginal', 'photoshop:DateCreated', 'xmp:CreateDate')
 MAX_METADATA = 1024 * 1024
+XMP_UUID = bytes.fromhex('be7acfcb97a942e89c71999491e3afac')
 
 
 def capture_date(value, subseconds=''):
@@ -35,39 +36,51 @@ def capture_date(value, subseconds=''):
     return calendar_date.isoformat()
 
 
+def xmp_value(block, tag):
+    key = re.escape(tag.encode())
+    match = re.search(rb'(?:\b' + key + rb'''\s*=\s*["']([^"']+)|<''' +
+                      key + rb'>\s*([^<]+))', block)
+    return (match[1] or match[2]).decode('utf-8', 'replace').strip() if match else ''
+
+
 def xmp_dates(block):
     for tag in XMP_TAGS:
-        key = re.escape(tag.encode())
-        match = re.search(rb'(?:\b' + key + rb'''\s*=\s*["']([^"']+)|<''' +
-                          key + rb'>\s*([^<]+))', block)
-        if match:
-            value = capture_date((match[1] or match[2]).decode('utf-8', 'replace'))
-            if value:
-                yield value, tag
+        value = capture_date(xmp_value(block, tag))
+        if value:
+            yield value, tag
+
+
+def tiff_header(blob):
+    if len(blob) >= 8 and blob[:2] in (b'II', b'MM'):
+        order = '<' if blob[:2] == b'II' else '>'
+        magic, offset = struct.unpack_from(order + 'HI', blob, 2)
+        if magic == 42:
+            return order, offset
+    raise struct.error('invalid TIFF header')
+
+
+def tiff_tags(blob, order, offset):
+    count = struct.unpack_from(order + 'H', blob, offset)[0]
+    for n in range(min(count, 1024)):
+        spot = offset + 2 + n * 12
+        tag, kind, size, pointer = struct.unpack_from(order + 'HHII', blob, spot)
+        yield tag, kind, size, pointer, spot + 8
 
 
 def exif_date(blob):
-    if len(blob) < 8 or blob[:2] not in (b'II', b'MM'):
-        return None
-    order = '<' if blob[:2] == b'II' else '>'
-    if struct.unpack_from(order + 'H', blob, 2)[0] != 42:
-        return None
-
     def tags(offset):
-        count = struct.unpack_from(order + 'H', blob, offset)[0]
-        for n in range(min(count, 1024)):
-            spot = offset + 2 + n * 12
-            tag, kind, size, pointer = struct.unpack_from(order + 'HHII', blob, spot)
+        for tag, kind, size, pointer, inline in tiff_tags(blob, order, offset):
             if tag in (36867, 36868) and kind == 2 and 10 <= size <= 64:
                 yield tag, blob[pointer:pointer + size].decode('ascii', 'ignore').strip('\x00')
             elif tag in (37521, 37522) and kind == 2 and 1 <= size <= 64:
-                start = spot + 8 if size <= 4 else pointer
+                start = inline if size <= 4 else pointer
                 yield tag, blob[start:start + size].decode('ascii', 'replace').strip('\x00')
             elif tag == 34665 and kind == 4 and size == 1:
                 yield tag, pointer
 
     try:
-        first = dict(tags(struct.unpack_from(order + 'I', blob, 4)[0]))
+        order, offset = tiff_header(blob)
+        first = dict(tags(offset))
         if 34665 in first:
             first.update(tags(first[34665]))
         for tag, subsecond_tag, source in ((36867, 37521, 'EXIF DateTimeOriginal'),
@@ -105,22 +118,18 @@ def jpeg_edge(file):
     return 0
 
 
-def photo_dates(file, ext):
+def photo_metadata(file, ext):
     if ext in ('tif', 'tiff'):
-        result = exif_date(file.read(MAX_METADATA))
-        if result:
-            yield result
+        yield 'exif', file.read(MAX_METADATA)
     if ext in ('jpg', 'jpeg'):
         for marker, size in jpeg_segments(file):
             if marker != 225:
                 continue
             block = file.read(size)
             if block.startswith(b'Exif\0\0'):
-                result = exif_date(block[6:])
-                if result:
-                    yield result
+                yield 'exif', block[6:]
             elif block.startswith(b'http://ns.adobe.com/xap/1.0/\0'):
-                yield from xmp_dates(block)
+                yield 'xmp', block
     if ext in ('png', 'webp'):
         file.seek(8 if ext == 'png' else 12)
         for _ in range(512):
@@ -136,11 +145,9 @@ def photo_dates(file, ext):
             if kind in (b'eXIf', b'EXIF', b'iTXt', b'XMP ') and size <= MAX_METADATA:
                 block = file.read(size)
                 if kind in (b'eXIf', b'EXIF'):
-                    result = exif_date(block[6:] if block.startswith(b'Exif\0\0') else block)
-                    if result:
-                        yield result
+                    yield 'exif', block[6:] if block.startswith(b'Exif\0\0') else block
                 elif kind == b'XMP ' or block.startswith(b'XML:com.adobe.xmp\0\0'):
-                    yield from xmp_dates(block)
+                    yield 'xmp', block
                 file.seek(extra, os.SEEK_CUR)
             else:
                 file.seek(size + extra, os.SEEK_CUR)
@@ -209,7 +216,7 @@ def item_locations(data, wanted):
         return
 
 
-def heif_dates(file, size):
+def heif_metadata(file, size):
     for kind, start, end in boxes(file, 0, size):
         if kind != b'meta':
             continue
@@ -244,14 +251,22 @@ def heif_dates(file, size):
             value = b''.join(read_at(file, base + offset, length) for offset, length in ranges)
             if items[item_id] == b'Exif':
                 start = 4 + int.from_bytes(value[:4], 'big')
-                result = exif_date(value[start:])
-                if result:
-                    yield result
+                yield 'exif', value[start:]
             else:
-                yield from xmp_dates(value)
+                yield 'xmp', value
 
 
-def quicktime_tags(file, start, end):
+def still_dates(metadata):
+    for kind, data in metadata:
+        if kind == 'exif':
+            result = exif_date(data)
+            if result:
+                yield result
+        else:
+            yield from xmp_dates(data)
+
+
+def quicktime_tags(file, start, end, wanted):
     # ISO metadata has version/flags before the first atom. QuickTime may omit them.
     if read_at(file, start + 4, 4) != b'hdlr':
         start += 4
@@ -269,15 +284,12 @@ def quicktime_tags(file, start, end):
     for key, begin, stop in boxes(file, *items):
         index = int.from_bytes(key, 'big')
         tag = keys[index - 1].decode('ascii', 'ignore') if 0 < index <= len(keys) else ''
-        if key == b'\xa9day':
-            tag = 'QuickTime ©day'
-        if tag.lower() not in ('com.apple.quicktime.creationdate', 'quicktime ©day'):
+        tag = {b'\xa9day': 'QuickTime ©day', b'\xa9xyz': 'location'}.get(key, tag)
+        if tag.lower() not in wanted:
             continue
         for kind, left, right in boxes(file, begin, stop):
             if kind == b'data' and right - left > 8:
-                value = capture_date(read_at(file, left + 8, min(right - left - 8, 120)).decode('utf-8', 'replace'))
-                if value:
-                    yield value, tag
+                yield tag, read_at(file, left + 8, min(right - left - 8, 120)).decode('utf-8', 'replace')
 
 
 def movie_dates(file, size):
@@ -286,9 +298,12 @@ def movie_dates(file, size):
             if kind in (b'moov', b'udta', b'trak', b'mdia') and depth < 4:
                 yield from atoms(begin, stop, depth + 1)
             elif kind == b'meta':
-                yield from quicktime_tags(file, begin, stop)
+                for tag, text in quicktime_tags(file, begin, stop, ('com.apple.quicktime.creationdate', 'quicktime ©day')):
+                    value = capture_date(text)
+                    if value:
+                        yield value, tag
             elif kind == b'uuid' and 16 < stop - begin <= MAX_METADATA:
-                if read_at(file, begin, 16) == bytes.fromhex('be7acfcb97a942e89c71999491e3afac'):
+                if read_at(file, begin, 16) == XMP_UUID:
                     yield from xmp_dates(file.read(stop - begin - 16))
             elif kind == b'\xa9day':
                 value = capture_date(read_at(file, begin, min(stop - begin, 120)).decode('utf-8', 'replace'))
@@ -328,9 +343,9 @@ def media_date(file, size, ext, probe):
     if ext in ('mp4', 'm4v', 'mov'):
         result = min(movie_dates(file, size), key=rank, default=None)
     elif ext in ('heic', 'heif', 'avif'):
-        result = min(heif_dates(file, size), key=rank, default=None)
+        result = min(still_dates(heif_metadata(file, size)), key=rank, default=None)
     else:
-        result = min(photo_dates(file, ext), key=rank, default=None)
+        result = min(still_dates(photo_metadata(file, ext)), key=rank, default=None)
     if result:
         return result
     if ext not in ('mp4', 'm4v', 'mov', 'webm', 'ogv', 'heic', 'heif', 'avif'):

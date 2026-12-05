@@ -17,11 +17,14 @@
   function mediaUrl(route, item) {
     return route + '?path=' + encodeURIComponent(item.path) + '&v=' + item.version + (route === '/thumb' ? '&preview=5' : '');
   }
-  function readPeriod() {
-    var hash = window.location.hash;
-    if (hash === '#months') return 'months';
-    var match = /^#month\/(undated|[0-9]{4}-(?:0[1-9]|1[0-2]))$/.exec(hash);
-    return match ? match[1] : 'all';
+  function readRoute() {
+    var route = window.location.hash.slice(1);
+    return /^(?:months|locations|month\/(?:undated|[0-9]{4}-(?:0[1-9]|1[0-2]))|location\/[1-9][0-9]{0,9})$/.test(route)
+      ? route : 'all';
+  }
+  function filterFor(route) {
+    if (route === 'all') return 'all';
+    return route.indexOf('location') === 0 ? 'locations' : 'months';
   }
 
   var library = byId('library');
@@ -32,16 +35,18 @@
   var playback = byId('playback');
   var fit = byId('fit');
   var volume = byId('volume');
-  var periodControl = byId('period');
+  var filterControl = byId('filter');
   var kindControl = byId('kind');
   var more = byId('more');
   var views = document.querySelectorAll('[data-view]');
   var types = { photo: 'Фото', video: 'Видео' };
+  var filters = { months: 'По месяцам', locations: 'По локации' };
   var months = ['Январь','Февраль','Март','Апрель','Май','Июнь',
     'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
   var view = setting('archive-view') || 'grid';
   var batchSize = 120;
-  var period = readPeriod(), loaded = null, request = null, items = [], visible = batchSize;
+  var route = readRoute(), loaded = null, request = null, items = [], visible = batchSize;
+  var locationTitle = '', locationConfigured = true;
   var thumbnailJobs = [], loadingThumbnail = false;
   var previousThumbs = Object.create(null), currentThumbs = Object.create(null);
   var viewerItems = [], active = -1, video = null, gesture = null, ignoreClick = 0;
@@ -59,17 +64,16 @@
       views[i].setAttribute('aria-pressed', String(views[i].getAttribute('data-view') === view));
     }
   }
-  function browse(nextPeriod) {
-    if (nextPeriod === period) return;
-    window.location.hash = nextPeriod === 'all' ? '' :
-      nextPeriod === 'months' ? 'months' : 'month/' + nextPeriod;
+  function browse(nextRoute) {
+    if (nextRoute !== route) window.location.hash = nextRoute === 'all' ? '' : nextRoute;
   }
   function galleryChanged() {
     if (active !== -1) closeViewer();
-    period = readPeriod();
+    route = readRoute();
     loaded = null;
     items = [];
     visible = batchSize;
+    locationTitle = '';
     renderNavigation();
     notice('Загрузка…');
     window.scrollTo(0, 0);
@@ -80,27 +84,32 @@
     return month.slice(0, 4) + ' ' + months[Number(month.slice(5)) - 1];
   }
   function renderNavigation() {
-    var inMonth = period !== 'all' && period !== 'months';
-    periodControl.value = period === 'all' ? 'all' : 'months';
-    byId('views').hidden = period === 'months';
+    var filter = filterFor(route);
+    var inGroup = filter !== route;
+    filterControl.value = filter;
+    byId('views').hidden = Boolean(filters[route]);
     var crumbs = byId('crumbs');
-    crumbs.hidden = !inMonth;
+    crumbs.hidden = !inGroup;
     crumbs.textContent = '';
-    if (inMonth) {
-      var button = element('button', '', '← По месяцам');
-      button.onclick = function () { browse('months'); };
+    if (inGroup) {
+      var button = element('button', '', '← ' + filters[filter]);
+      button.onclick = function () { browse(filter); };
       crumbs.appendChild(button);
     }
-    byId('folder-name').textContent = inMonth ? monthLabel(period) :
-      period === 'months' ? 'По месяцам' : rootLabel;
+    byId('folder-name').textContent = inGroup
+      ? (filter === 'months' ? monthLabel(route.slice(6)) : locationTitle || filters.locations)
+      : filters[filter] || rootLabel;
   }
   function refresh() {
     if (request) request.abort();
-    var current = period;
+    var current = route;
+    var location = current.indexOf('location/') === 0;
+    var query = location ? 'location=' + current.slice(9) :
+      'period=' + (current.indexOf('month/') === 0 ? current.slice(6) : current);
     var kind = kindControl.value;
     var xhr = new XMLHttpRequest();
     request = xhr;
-    xhr.open('GET', '/api/list?period=' + current + '&kind=' + kind);
+    xhr.open('GET', '/api/list?' + query + '&kind=' + kind);
     xhr.timeout = 9000;
     xhr.onload = function () {
       if (request !== xhr) return;
@@ -109,10 +118,22 @@
         if (loaded === null) notice('Не удалось загрузить медиа.');
         return;
       }
-      if (current !== period || kind !== kindControl.value || loaded === xhr.responseText) return;
+      if (current !== route || kind !== kindControl.value || loaded === xhr.responseText) return;
       try {
         var result = JSON.parse(xhr.responseText);
-        items = current === 'months' ? result.months : result.items;
+        if (current === 'months') {
+          items = result.months.map(function (month) { return { route: 'month/' + month, label: monthLabel(month) }; });
+        } else if (current === 'locations') {
+          items = result.locations.map(function (place) { return { route: 'location/' + place.id, label: place.label }; });
+          items.sort(function (left, right) { return left.label.localeCompare(right.label, 'ru'); });
+          locationConfigured = result.location_configured;
+        } else {
+          items = result.items;
+          if (location) {
+            locationTitle = result.location ? result.location.label : '';
+            byId('folder-name').textContent = locationTitle || filters.locations;
+          }
+        }
       } catch (error) { return; }
       loaded = xhr.responseText;
       if (active === -1) render();
@@ -205,24 +226,27 @@
     previousThumbs = currentThumbs;
     currentThumbs = Object.create(null);
     if (!items.length) {
-      notice(period === 'months' ? 'Нет месяцев с выбранным типом медиа.' : 'Нет файлов для выбранного фильтра.');
+      var empty = 'Нет файлов для выбранного фильтра.';
+      if (route === 'months') empty = 'Нет месяцев с выбранным типом медиа.';
+      if (route === 'locations') empty = locationConfigured ? 'Нет медиа с определённой локацией.' : 'Справочник локаций не подключён.';
+      notice(empty);
       return;
     }
     var result = document.createDocumentFragment();
-    more.hidden = period === 'months' || items.length <= visible;
-    if (period === 'months') {
+    more.hidden = Boolean(filters[route]) || items.length <= visible;
+    if (filters[route]) {
       byId('count').textContent = '';
       var folders = element('div', 'month-list');
-      items.forEach(function (month) {
+      items.forEach(function (group) {
         var button = element('button', 'month-folder');
-        button.setAttribute('data-entry', month);
+        button.setAttribute('data-entry', group.route);
         var icon = element('i', 'icon icon-folder');
         icon.setAttribute('aria-hidden', 'true');
         button.appendChild(icon);
-        button.appendChild(element('span', '', monthLabel(month)));
-        button.onclick = function () { browse(month); };
+        button.appendChild(element('span', '', group.label));
+        button.onclick = function () { browse(group.route); };
         folders.appendChild(button);
-        if (month === focused) replacement = button;
+        if (group.route === focused) replacement = button;
       });
       result.appendChild(folders);
     } else {
@@ -524,7 +548,7 @@
     var from = document.activeElement;
     if (!root.contains(from)) {
       event.preventDefault();
-      var first = root === library ? listing.querySelector('[data-entry]') || periodControl : byId('close');
+      var first = root === library ? listing.querySelector('[data-entry]') || filterControl : byId('close');
       if (first) first.focus();
       return;
     }
@@ -593,9 +617,10 @@
         }
       }
       if (playback.contains(target)) showControls();
-    } else if (back && period !== 'all') {
+    } else if (back && route !== 'all') {
       event.preventDefault();
-      browse(period === 'months' ? 'all' : 'months');
+      var filter = filterFor(route);
+      browse(filter === route ? 'all' : filter);
     } else if (key && key.indexOf('Arrow') === 0 && target.tagName !== 'SELECT') {
       arrowFocus(event, key, library);
     }
@@ -688,7 +713,7 @@
   byId('seek').oninput = byId('seek').onchange = function () {
     if (video && isFinite(video.duration)) video.currentTime = Number(this.value) * video.duration / 1000;
   };
-  periodControl.onchange = function () { browse(periodControl.value); };
+  filterControl.onchange = function () { browse(filterControl.value); };
   kindControl.onchange = galleryChanged;
   more.onclick = function () {
     var firstNew = visible;

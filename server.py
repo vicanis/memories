@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -20,7 +21,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from configuration import Configuration, integer
 from media_index import MediaIndex, PREVIEW_RETRY_SECONDS, THUMBNAIL_WIDTH
+from media_location import media_gps
 from media_metadata import jpeg_edge, media_date
+from places import CATALOG_NAME, Places
 
 PHOTOS = dict.fromkeys(('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif'))
 CONVERT = dict.fromkeys(('heic', 'heif', 'tif', 'tiff'))
@@ -40,6 +43,14 @@ FILE_SETTLE_SECONDS = 10
 
 def extension(path):
     return path.rsplit('.', 1)[-1].lower() if '.' in path else ''
+
+
+def media_kind(path):
+    return 'video' if extension(path) in VIDEOS else 'photo'
+
+
+def location_entry(place_id, country_code, country, locality):
+    return {'id': place_id, 'label': locality if country_code == 'RU' else f'{country} - {locality}'}
 
 
 def version(info):
@@ -76,6 +87,13 @@ class Archive:
         self.device = os.stat(root).st_dev
         self.previews = threading.Lock()
         self.catalog = MediaIndex(self.cache / 'index.sqlite3')
+        self.places = None
+        gazetteer = self.cache / CATALOG_NAME
+        if gazetteer.is_file():
+            try:
+                self.places = Places(gazetteer)
+            except (OSError, sqlite3.Error, TypeError) as error:
+                print('Location catalog:', error, file=sys.stderr, flush=True)
         self.scan_requested = threading.Event()
         self.index_ready = threading.Event()
         threading.Thread(target=self.scan, daemon=True).start()
@@ -85,17 +103,24 @@ class Archive:
         return ['-protocol_whitelist', 'file', '-format_whitelist', DEMUXERS[ext],
                 '-max_streams', '32', '-i', FD_PATH % fd]
 
+    def metadata_probe(self, fd, ext):
+        return self.background_ffmpeg + ['-nostdin', '-hide_banner',
+                                         '-probesize', '1048576', '-analyzeduration', '1000000'] + self.input(fd, ext)
+
     def index_media(self):
         while True:
             self.index_ready.clear()
             date_task = self.catalog.pending()
             if date_task:
                 self.index_date(*date_task)
+            location_task = self.catalog.pending_location(self.places.revision) if self.places else None
+            if location_task:
+                self.index_location(*location_task)
             preview_task = self.catalog.pending_preview()
             if preview_task:
                 delay = 0.25 if self.index_preview(*preview_task) else 1
                 time.sleep(delay)
-            elif not date_task:
+            elif not date_task and not location_task:
                 self.index_ready.wait(2)
 
     def index_date(self, path, key):
@@ -105,10 +130,8 @@ class Archive:
                 if version(info) != key:
                     raise FileNotFoundError()
                 ext = extension(path)
-                command = self.background_ffmpeg + ['-nostdin', '-hide_banner',
-                                                     '-probesize', '1048576', '-analyzeduration', '1000000']
                 value, source = media_date(
-                    file, info.st_size, ext, command + self.input(file.fileno(), ext))
+                    file, info.st_size, ext, self.metadata_probe(file.fileno(), ext))
                 if version(os.fstat(file.fileno())) != key:
                     raise FileNotFoundError()
         except FileNotFoundError:
@@ -118,6 +141,26 @@ class Archive:
             self.catalog.retry_date(path, key, int(time.time()) + 300)
         else:
             self.catalog.set_date(path, key, value, source)
+
+    def index_location(self, path, key):
+        try:
+            with os.fdopen(open_path(self.root, path), 'rb') as file:
+                info = os.fstat(file.fileno())
+                if version(info) != key:
+                    raise FileNotFoundError()
+                ext = extension(path)
+                coordinates = media_gps(file, info.st_size, ext, self.metadata_probe(file.fileno(), ext))
+                if version(os.fstat(file.fileno())) != key:
+                    raise FileNotFoundError()
+            place = self.places.nearby(*coordinates) if coordinates is not None else None
+        except FileNotFoundError:
+            self.scan_requested.set()
+            self.catalog.retry_location(path, key, int(time.time()) + SCAN_INTERVAL)
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+            self.catalog.retry_location(path, key, int(time.time()) + 300)
+        else:
+            self.catalog.set_location(path, key, coordinates or (None, None),
+                                      place or (None, None, None, None), self.places.revision)
 
     def index_preview(self, path, key):
         try:
@@ -210,22 +253,35 @@ class Archive:
             os.close(fd)
         return entries
 
-    def list(self, kind, period):
+    def list(self, kind, period, place_id=None):
+        if period == 'locations':
+            locations = {}
+            for key, code, country, locality, path in self.catalog.locations():
+                if key not in locations and (kind == 'all' or kind == media_kind(path)):
+                    locations[key] = location_entry(key, code, country, locality)
+            return {'locations': sorted(locations.values(), key=lambda entry: (entry['label'].casefold(), entry['id'])),
+                    'location_configured': self.places is not None}
         items = []
         months = {}
-        for path, key, date, ready in self.catalog.timeline(period):
+        for path, key, date, ready in self.catalog.timeline(period, place_id):
             name = path.rsplit('/', 1)[-1]
             ext = extension(name)
-            media_kind = 'video' if ext in VIDEOS else 'photo'
-            if kind != 'all' and media_kind != kind:
+            category = media_kind(name)
+            if kind != 'all' and category != kind:
                 continue
             if period == 'months':
                 months[date[:7] if date else 'undated'] = None
             else:
-                items.append({'path': path, 'name': name, 'kind': media_kind, 'version': key,
+                items.append({'path': path, 'name': name, 'kind': category, 'version': key,
                               'date': date, 'preview_ready': bool(ready), 'convert': ext in CONVERT,
                               'size': int(key.split('-')[1], 16)})
-        return {'months': list(months)} if period == 'months' else {'items': items}
+        if period == 'months':
+            return {'months': list(months)}
+        result = {'items': items}
+        if place_id is not None:
+            place = self.catalog.location(place_id)
+            result['location'] = location_entry(*place) if place else None
+        return result
 
     def preview(self, file, info, path, full, ext, background=False):
         fd = file.fileno()
@@ -399,12 +455,15 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/list':
             kind = query.get('kind', ['all'])[0]
             period = query.get('period', ['all'])[0]
+            location = query.get('location', [None])[0]
             if kind not in ('all', 'photo', 'video') or (
-                    period not in ('all', 'months', 'undated') and
-                    not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', period)):
+                    period not in ('all', 'months', 'undated', 'locations') and
+                    not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', period)) or (
+                    location is not None and (period != 'all' or not re.fullmatch(r'[1-9][0-9]{0,9}', location))):
                 self.response(400)
                 return
-            data = json.dumps(archive.list(kind, period), ensure_ascii=False).encode()
+            data = json.dumps(archive.list(kind, period, int(location) if location else None),
+                              ensure_ascii=False).encode()
             self.response(200, data, 'application/json; charset=utf-8')
             return
         ext = extension(path)
